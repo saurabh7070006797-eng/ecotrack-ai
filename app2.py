@@ -1,279 +1,206 @@
 import streamlit as st
+from streamlit_lottie import st_lottie
+import requests
+from database import *
+from ai_model import SimpleCarbonAI
 import pandas as pd
 import plotly.express as px
 import plotly.graph_objects as go
-from datetime import datetime, timedelta
-import sqlite3
-import json
-from openai import OpenAI
-import os
-from dotenv import load_dotenv
+from datetime import datetime
+import random
 
-# Load environment variables
-load_dotenv()
+# Initialize
+init_db()
+ai_model = SimpleCarbonAI()
 
-# Initialize OpenAI (add your API key to .env file)
-client = OpenAI(api_key=os.getenv("OPENAI_API_KEY"))
+# Page config
+st.set_page_config(page_title="🌍 EcoTrack AI", layout="wide", page_icon="🌱")
 
-# Database setup
-@st.cache_resource
-def init_db():
-    conn = sqlite3.connect('ecotrack.db')
-    c = conn.cursor()
-    c.execute('''
-        CREATE TABLE IF NOT EXISTS entries (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            user_id TEXT,
-            type TEXT,
-            amount REAL,
-            co2 REAL,
-            date TEXT,
-            note TEXT
-        )
-    ''')
-    c.execute('''
-        CREATE TABLE IF NOT EXISTS users (
-            user_id TEXT PRIMARY KEY,
-            total_co2 REAL DEFAULT 0,
-            streak INTEGER DEFAULT 0,
-            level INTEGER DEFAULT 1,
-            badges TEXT DEFAULT '[]'
-        )
-    ''')
-    conn.commit()
-    return conn
+# Custom CSS
+st.markdown("""
+<style>
+    [data-testid="stSidebar"] {background-color: #E8F5E8;}
+    .metric {background: linear-gradient(45deg, #4CAF50, #81C784);}
+</style>
+""", unsafe_allow_html=True)
 
-# Initialize app
-st.set_page_config(
-    page_title="EcoTrack AI",
-    page_icon="🌍",
-    layout="wide",
-    initial_sidebar_state="expanded"
-)
+# Load animation
+@st.cache_data
+def load_lottie():
+    try:
+        return {"url": "https://assets2.lottiefiles.com/packages/lf20_jcikwtux.json"}
+    except:
+        return None
 
-def local_css():
-    st.markdown("""
-    <style>
-    .main-header { font-size: 3rem; color: #2E7D32; text-align: center; margin-bottom: 2rem; }
-    .metric-card { background: linear-gradient(135deg, #4CAF50, #45a049); color: white; padding: 1rem; border-radius: 15px; }
-    .tip-card { background: linear-gradient(135deg, #E8F5E8, #C8E6C9); border-left: 5px solid #4CAF50; }
-    .track-card { background: white; border-radius: 15px; box-shadow: 0 4px 6px rgba(0,0,0,0.1); }
-    .stButton > button { background: linear-gradient(45deg, #4CAF50, #45a049); color: white; border-radius: 25px; border: none; }
-    </style>
-    """, unsafe_allow_html=True)
-
-local_css()
-
-class EcoTrackAI:
-    def __init__(self):
-        self.conn = init_db()
-        self.user_id = st.session_state.get('user_id', f"user_{hash(str(datetime.now()))}")
-        if 'user_id' not in st.session_state:
-            st.session_state.user_id = self.user_id
-        
-    def get_ai_tip(self, daily_data):
-        """Get personalized AI eco-tip"""
-        try:
-            prompt = f"""
-            User daily carbon data: {json.dumps(daily_data, indent=2)}
-            Provide ONE practical, actionable tip to reduce their carbon footprint.
-            Keep it positive, specific, and under 100 characters.
-            """
-            response = client.chat.completions.create(
-                model="gpt-3.5-turbo",
-                messages=[{"role": "user", "content": prompt}],
-                max_tokens=60
-            )
-            return response.choices[0].message.content.strip()
-        except:
-            return "🌱 Try one meatless meal today - saves ~2kg CO₂!"
-
-    def add_entry(self, entry_type, amount, note=""):
-        """Add carbon tracking entry"""
-        co2_factors = {
-            'food': 2.5, 'transport': 0.2, 'energy': 0.5, 
-            'shopping': 1.0, 'waste': 0.3
-        }
-        co2 = float(amount) * co2_factors.get(entry_type, 1.0)
-        
-        c = self.conn.cursor()
-        c.execute(
-            "INSERT INTO entries (user_id, type, amount, co2, date, note) VALUES (?, ?, ?, ?, ?, ?)",
-            (self.user_id, entry_type, amount, co2, datetime.now().isoformat(), note)
-        )
-        self.conn.commit()
-        return co2
-
-    def get_daily_data(self):
-        """Get today's entries"""
-        today = datetime.now().date()
-        df = pd.read_sql_query(
-            "SELECT * FROM entries WHERE user_id=? AND date(date) = ?",
-            self.conn, params=[self.user_id, str(today)]
-        )
-        return df if not df.empty else pd.DataFrame()
-
-    def get_weekly_data(self):
-        """Get last 7 days data"""
-        week_ago = (datetime.now() - timedelta(days=7)).date()
-        df = pd.read_sql_query(
-            "SELECT date(date) as day, SUM(co2) as daily_co2 FROM entries "
-            "WHERE user_id=? AND date(date) >= ? GROUP BY date(date) ORDER BY day",
-            self.conn, params=[self.user_id, str(week_ago)]
-        )
-        return df
-
-# Initialize app
-app = EcoTrackAI()
+# Session state
+if 'user_id' not in st.session_state:
+    st.session_state.user_id = None
+if 'username' not in st.session_state:
+    st.session_state.username = None
 
 # Header
-st.markdown('<h1 class="main-header">🌍 EcoTrack AI</h1>', unsafe_allow_html=True)
-st.markdown("### Track your carbon footprint • Get AI insights • Save the planet!")
+st.title("🌍 *EcoTrack AI* - Save the Planet! 🌱")
+st.markdown("---")
 
 # Sidebar
 with st.sidebar:
-    st.header("👤 Profile")
-    st.metric("Your ID", app.user_id[:8])
-    st.button("🔄 New Session", on_click=lambda: st.rerun())
-
-# Main Dashboard
-col1, col2, col3 = st.columns(3)
-
-with col1:
-    daily_df = app.get_daily_data()
-    daily_total = daily_df['co2'].sum() if not daily_df.empty else 0
-    st.markdown(f"""
-    <div class="metric-card">
-        <h3>Today's Footprint</h3>
-        <h1>{daily_total:.1f}kg</h1>
-        <p>CO₂ emitted</p>
-    </div>
-    """, unsafe_allow_html=True)
-
-with col2:
-    avg_daily = 3.5  # Global average
-    st.markdown(f"""
-    <div class="metric-card">
-        <h3>vs Average</h3>
-        <h1>{daily_total-avg_daily:+.1f}kg</h1>
-        <p>{'🎉 Better!' if daily_total < avg_daily else '💪 Keep going!'}</p>
-    </div>
-    """, unsafe_allow_html=True)
-
-with col3:
-    weekly_df = app.get_weekly_data()
-    weekly_total = weekly_df['daily_co2'].sum() if not weekly_df.empty else 0
-    st.markdown(f"""
-    <div class="metric-card">
-        <h3>This Week</h3>
-        <h1>{weekly_total:.1f}kg</h1>
-        <p>CO₂ total</p>
-    </div>
-    """, unsafe_allow_html=True)
-
-# Charts Row
-col1, col2 = st.columns(2)
-
-with col1:
-    if not daily_df.empty:
-        fig_pie = px.pie(
-            daily_df, values='co2', names='type',
-            title="Today's Breakdown",
-            color_discrete_sequence=['#FF6B6B', '#4ECDC4', '#45B7D1', '#96CEB4', '#FFEAA7']
-        )
-        fig_pie.update_traces(textposition='inside', textinfo='percent+label')
-        st.plotly_chart(fig_pie, use_container_width=True)
-    else:
-        st.info("👆 Log your first entry above!")
-
-with col2:
-    if not weekly_df.empty:
-        fig_line = px.line(
-            weekly_df, x='day', y='daily_co2',
-            title="7-Day Trend",
-            markers=True
-        )
-        fig_line.update_traces(line_color='#4CAF50', line_width=3)
-        st.plotly_chart(fig_line, use_container_width=True)
-    else:
-        st.info("Track daily to see your progress! 📈")
-
-# AI Eco Tip
-st.markdown("---")
-with st.container():
-    col1, col2 = st.columns([3,1])
-    with col1:
-        st.markdown('<div class="tip-card"><h3>🤖 AI Eco Tip</h3></div>', unsafe_allow_html=True)
-        tip = app.get_ai_tip(daily_df.to_dict('records') if not daily_df.empty else {})
-        st.markdown(f'<div class="tip-card" style="padding: 1.5rem;"><p style="font-size: 1.2rem;">{tip}</p></div>', unsafe_allow_html=True)
-    with col2:
-        st.button("🎲 New Tip", on_click=lambda: st.rerun())
-
-# Track New Entry
-st.markdown("---")
-st.markdown('<h3 style="color: #2E7D32;">➕ Quick Track</h3>', unsafe_allow_html=True)
-
-col1, col2, col3, col4 = st.columns(4)
-
-track_types = ['food', 'transport', 'energy', 'shopping']
-icons = ['🍽️', '🚗', '⚡', '🛍️']
-for i, (track_type, icon) in enumerate(zip(track_types, icons)):
-    with st.columns(1)[0] if i < 2 else st.columns(1)[0]:
-        if st.button(f"{icon} {track_type.title()}", key=f"btn_{track_type}"):
-            st.session_state.selected_type = track_type
+    st.header("👤 *User Panel*")
+    
+    if st.session_state.user_id:
+        st.success(f"✅ Logged in as *{st.session_state.username}*")
+        st.info(f"📊 Records: {get_stats(st.session_state.user_id)['count']}")
+        
+        if st.button("🚪 Logout"):
+            st.session_state.user_id = None
+            st.session_state.username = None
             st.rerun()
-
-if 'selected_type' in st.session_state:
-    st.markdown('<div class="track-card" style="padding: 2rem; margin: 1rem 0;">', unsafe_allow_html=True)
-    col1, col2 = st.columns(2)
+    else:
+        st.info("🔐 Please Login/Signup")
     
-    with col1:
-        amount = st.number_input(
-            "Amount", min_value=0.1, max_value=100.0, 
-            value=1.0, step=0.1,
-            label_visibility="collapsed"
-        )
-        note = st.text_input("Note (optional)")
-    
-    with col2:
-        st.markdown(f"### {st.session_state.selected_type.title()}")
-        st.markdown(f"**CO₂ Preview:** {amount * {'food':2.5,'transport':0.2,'energy':0.5,'shopping':1.0}[st.session_state.selected_type]:.2f}kg")
-    
-    col1, col2 = st.columns(2)
-    if col1.button("✅ Log Entry", use_container_width=True):
-        co2 = app.add_entry(st.session_state.selected_type, amount, note)
-        st.success(f"✅ Added! +{co2:.2f}kg CO₂")
-        st.balloons()
-        del st.session_state.selected_type
-        st.rerun()
-    
-    if col2.button("❌ Cancel"):
-        del st.session_state.selected_type
-        st.rerun()
-    st.markdown('</div>', unsafe_allow_html=True)
+    # Random tip
+    tips = ["🌳 Plant a tree!", "🚲 Cycle today!", "💡 Save electricity!", "♻️ Reduce waste!"]
+    st.success(random.choice(tips))
 
-# Recent Entries
-st.markdown("---")
-st.markdown('<h3 style="color: #2E7D32;">📋 Recent Entries</h3>', unsafe_allow_html=True)
+# Authentication Pages
+if not st.session_state.user_id:
+    tab1, tab2 = st.tabs(["🔐 Login", "➕ Signup"])
+    
+    with tab1:
+        with st.form("login"):
+            username = st.text_input("Username")
+            password = st.text_input("Password", type="password")
+            if st.form_submit_button("Login"):
+                success, result = login_user(username, password)
+                if success:
+                    st.session_state.user_id = result
+                    st.session_state.username = username
+                    st.success("✅ Login successful!")
+                    st.rerun()
+                else:
+                    st.error("❌ Wrong credentials!")
+    
+    with tab2:
+        with st.form("signup"):
+            new_user = st.text_input("New Username")
+            new_pass = st.text_input("New Password", type="password")
+            if st.form_submit_button("Create Account"):
+                success, msg = register_user(new_user, new_pass)
+                if success:
+                    st.success(msg)
+                else:
+                    st.error(msg)
 
-recent_df = pd.read_sql_query(
-    "SELECT * FROM entries WHERE user_id=? ORDER BY date DESC LIMIT 10",
-    app.conn, params=[app.user_id]
-)
-
-if not recent_df.empty:
-    for _, row in recent_df.iterrows():
-        with st.container():
-            col1, col2, col3 = st.columns([1, 3, 2])
-            with col1:
-                st.markdown(f"**{row['type'].title()}**")
-            with col2:
-                st.caption(row['note'] or f"{row['amount']} units")
-            with col3:
-                st.markdown(f"<span style='color: #FF6B6B; font-weight: bold;'>{row['co2']:.2f}kg</span>", unsafe_allow_html=True)
+# Main Dashboard (Only for logged-in users)
 else:
-    st.info("No entries yet. Start tracking above! 🌱")
+    # Navigation
+    page = st.selectbox("Go to", ["📊 Dashboard", "🧮 Calculator", "📈 Analytics"])
+    
+    if page == "📊 Dashboard":
+        st.header("📊 *Your Eco Dashboard*")
+        
+        # Stats cards
+        stats = get_stats(st.session_state.user_id)
+        col1, col2, col3 = st.columns(3)
+        
+        with col1:
+            st.metric("🌍 Average CO₂", f"{stats['avg']} kg/day")
+        with col2:
+            st.metric("🔥 Peak CO₂", f"{stats['max']} kg")
+        with col3:
+            st.metric("📝 Total Records", stats['count'])
+        
+        # Animation
+        col1, col2 = st.columns([1,3])
+        with col1:
+            lottie = load_lottie()
+            if lottie:
+                st_lottie(lottie, height=200)
+        
+        # Quick action
+        with st.expander("⚡ Quick Carbon Check"):
+            distance = st.slider("Distance travelled (km)", 0.0, 50.0, 10.0)
+            transport = st.selectbox("Transport", ["Car", "Bus", "Bike", "Walk", "Train"])
+            if st.button("Calculate Quick CO₂"):
+                result = ai_model.calculate(distance, transport, 5.0, "Veg", 1.0)
+                st.success(f"*AI Prediction: {result['ai_co2']} kg CO₂*")
+    
+    elif page == "🧮 Calculator":
+        st.header("🧮 *Smart Carbon Calculator*")
+        
+        with st.form("carbon_calc"):
+            col1, col2 = st.columns(2)
+            
+            with col1:
+                st.subheader("🚗 *Travel*")
+                distance = st.number_input("Distance (km)", 0.0, 100.0, 10.0)
+                transport = st.selectbox("Mode", ["Car", "Bus", "Bike", "Walk", "Train"])
+            
+            with col2:
+                st.subheader("⚡ *Energy*")
+                electricity = st.number_input("Electricity (kWh)", 0.0, 50.0, 10.0)
+            
+            col3, col4 = st.columns(2)
+            with col3:
+                st.subheader("🍽️ *Food*")
+                food = st.selectbox("Type", ["Veg", "Non-Veg", "Vegan"])
+            with col4:
+                st.subheader("♻️ *Waste*")
+                waste = st.slider("Waste (kg)", 0.0, 5.0, 1.0)
+            
+            col1, col2 = st.columns(2)
+            calculate = col1.form_submit_button("🤖 AI Calculate", use_container_width=True)
+            save = col2.form_submit_button("💾 Save Record", use_container_width=True)
+        
+        if calculate:
+            with st.spinner("AI calculating your footprint..."):
+                result = ai_model.calculate(distance, transport, electricity, food, waste)
+            
+            # Results
+            col1, col2, col3 = st.columns(3)
+            with col1:
+                st.metric("📊 Manual", f"{result['manual_co2']} kg")
+            with col2:
+                st.metric("🤖 AI Predict", f"{result['ai_co2']} kg")
+            with col3:
+                st.metric("🎯 Confidence", f"{result['confidence']*100}%")
+            
+            st.subheader("💡 *AI Recommendations*")
+            for tip in result['tips']:
+                st.info(tip)
+        
+        if save:
+            result = ai_model.calculate(distance, transport, electricity, food, waste)
+            success = save_carbon_record(
+                st.session_state.user_id, result['ai_co2'], 
+                distance, transport, electricity, food, waste
+            )
+            if success:
+                st.success("✅ Record saved!")
+                st.balloons()
+    
+    elif page == "📈 Analytics":
+        st.header("📈 *Your Progress Analytics*")
+        
+        df = get_user_records(st.session_state.user_id)
+        if df.empty:
+            st.info("👆 Calculate your first record!")
+        else:
+            # Charts
+            col1, col2 = st.columns(2)
+            
+            with col1:
+                fig = px.line(df, x='created_at', y='co2', 
+                            title="📉 CO₂ Trend Over Time")
+                st.plotly_chart(fig, height=400)
+            
+            with col2:
+                fig_pie = px.pie(df, names='transport', title="Transport Usage")
+                st.plotly_chart(fig_pie, height=400)
+            
+            # Data table
+            st.subheader("📋 Recent Records")
+            st.dataframe(df[['co2', 'distance', 'transport', 'created_at']].tail(10))
 
 # Footer
 st.markdown("---")
-st.markdown("*Made with ❤️ for the planet • Data stored locally • OpenAI-powered insights*")
+st.markdown("*🌿 Made for Hackathon | Team EcoWarriors | Save Earth! ♻️*")
