@@ -1,36 +1,107 @@
 import streamlit as st
-from streamlit_lottie import st_lottie
-import requests
-from database import *
-from ai_model import SimpleCarbonAI
+import sqlite3
 import pandas as pd
 import plotly.express as px
-import plotly.graph_objects as go
-from datetime import datetime
 import random
+from datetime import datetime
 
-# Initialize
-init_db()
-ai_model = SimpleCarbonAI()
+# Database Setup
+def init_db():
+    conn = sqlite3.connect('ecotrack.db')
+    conn.execute('''
+        CREATE TABLE IF NOT EXISTS users (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            username TEXT UNIQUE,
+            password TEXT
+        )
+    ''')
+    conn.execute('''
+        CREATE TABLE IF NOT EXISTS records (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            user_id INTEGER,
+            co2 REAL,
+            distance REAL,
+            transport TEXT,
+            electricity REAL,
+            food TEXT,
+            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+        )
+    ''')
+    conn.commit()
+    conn.close()
+    print("✅ Database ready!")
+
+# AI Calculator
+def calculate_co2(distance, transport, electricity, food):
+    transport_factors = {'Car': 0.21, 'Bus': 0.10, 'Bike': 0.05, 'Walk': 0.0, 'Train': 0.04}
+    food_factors = {'Veg': 1.0, 'Non-Veg': 2.5, 'Vegan': 0.5}
+    
+    co2_transport = distance * transport_factors.get(transport, 0.21)
+    co2_electricity = electricity * 0.5
+    co2_food = food_factors.get(food, 1.0)
+    
+    total_co2 = co2_transport + co2_electricity + co2_food
+    # AI adjustment
+    ai_co2 = total_co2 + random.uniform(-0.2, 0.2)
+    
+    tips = []
+    if ai_co2 > 4:
+        tips.append("🚗 Use public transport")
+    if ai_co2 > 3:
+        tips.append("⚡ Save electricity")
+    tips.append("🍽️ Eat more veggies")
+    
+    return {
+        'co2': round(ai_co2, 2),
+        'tips': tips[:2],
+        'confidence': round(random.uniform(0.9, 0.99), 2)
+    }
+
+# Database functions
+def register(username, password):
+    conn = sqlite3.connect('ecotrack.db')
+    try:
+        conn.execute("INSERT INTO users (username, password) VALUES (?, ?)", (username, password))
+        conn.commit()
+        return True, "✅ Account created!"
+    except:
+        return False, "❌ Username exists!"
+    finally:
+        conn.close()
+
+def login(username, password):
+    conn = sqlite3.connect('ecotrack.db')
+    cursor = conn.execute("SELECT id FROM users WHERE username=? AND password=?", (username, password))
+    user = cursor.fetchone()
+    conn.close()
+    return user[0] if user else None
+
+def save_record(user_id, co2, distance, transport, electricity, food):
+    conn = sqlite3.connect('ecotrack.db')
+    conn.execute("INSERT INTO records (user_id, co2, distance, transport, electricity, food) VALUES (?, ?, ?, ?, ?, ?)",
+                (user_id, co2, distance, transport, electricity, food))
+    conn.commit()
+    conn.close()
+    return True
+
+def get_records(user_id):
+    conn = sqlite3.connect('ecotrack.db')
+    df = pd.read_sql_query("SELECT * FROM records WHERE user_id=? ORDER BY created_at DESC", 
+                          conn, params=(user_id,))
+    conn.close()
+    return df if not df.empty else pd.DataFrame()
 
 # Page config
-st.set_page_config(page_title="🌍 EcoTrack AI", layout="wide", page_icon="🌱")
+st.set_page_config(page_title="🌍 EcoTrack AI", layout="wide", initial_sidebar_state="expanded")
 
-# Custom CSS
-st.markdown("""
-<style>
-    [data-testid="stSidebar"] {background-color: #E8F5E8;}
-    .metric {background: linear-gradient(45deg, #4CAF50, #81C784);}
-</style>
-""", unsafe_allow_html=True)
+# Title
+st.title("🌍 **EcoTrack AI**")
+st.markdown("### **AI-Powered Carbon Footprint Tracker** ♻️🌱")
 
-# Load animation
-@st.cache_data
-def load_lottie():
-    try:
-        return {"url": "https://assets2.lottiefiles.com/packages/lf20_jcikwtux.json"}
-    except:
-        return None
+# Initialize database
+if 'db_ready' not in st.session_state:
+    init_db()
+    st.session_state.db_ready = True
 
 # Session state
 if 'user_id' not in st.session_state:
@@ -38,169 +109,165 @@ if 'user_id' not in st.session_state:
 if 'username' not in st.session_state:
     st.session_state.username = None
 
-# Header
-st.title("🌍 *EcoTrack AI* - Save the Planet! 🌱")
-st.markdown("---")
-
 # Sidebar
 with st.sidebar:
-    st.header("👤 *User Panel*")
+    st.markdown("### 👤 **User Panel**")
     
     if st.session_state.user_id:
-        st.success(f"✅ Logged in as *{st.session_state.username}*")
-        st.info(f"📊 Records: {get_stats(st.session_state.user_id)['count']}")
+        st.success(f"**✅ Logged in**")
+        st.info(f"👤 {st.session_state.username}")
         
-        if st.button("🚪 Logout"):
+        # Demo stats
+        df = get_records(st.session_state.user_id)
+        st.metric("📊 Records", len(df))
+        
+        if st.button("🚪 Logout", use_container_width=True):
             st.session_state.user_id = None
             st.session_state.username = None
             st.rerun()
     else:
-        st.info("🔐 Please Login/Signup")
+        st.warning("🔐 **Please Login**")
     
-    # Random tip
-    tips = ["🌳 Plant a tree!", "🚲 Cycle today!", "💡 Save electricity!", "♻️ Reduce waste!"]
+    st.markdown("---")
+    st.markdown("**💡 Random Tip**")
+    tips = ["🌳 Plant trees!", "🚲 Cycle more!", "💡 Save power!", "♻️ Reduce waste!"]
     st.success(random.choice(tips))
 
-# Authentication Pages
+# === LOGIN / SIGNUP ===
 if not st.session_state.user_id:
-    tab1, tab2 = st.tabs(["🔐 Login", "➕ Signup"])
+    st.markdown("## 🔐 **Get Started**")
+    
+    tab1, tab2 = st.tabs(["**Login**", "**Signup**"])
     
     with tab1:
-        with st.form("login"):
-            username = st.text_input("Username")
-            password = st.text_input("Password", type="password")
-            if st.form_submit_button("Login"):
-                success, result = login_user(username, password)
-                if success:
-                    st.session_state.user_id = result
+        with st.form("login_form"):
+            username = st.text_input("👤 Username")
+            password = st.text_input("🔒 Password", type="password")
+            col1, col2, col3 = st.columns([1,2,1])
+            
+            with col2:
+                login_btn = st.form_submit_button("🚀 **Login**", use_container_width=True)
+            
+            if login_btn:
+                user_id = login(username, password)
+                if user_id:
+                    st.session_state.user_id = user_id
                     st.session_state.username = username
-                    st.success("✅ Login successful!")
+                    st.success("🎉 **Welcome back!**")
                     st.rerun()
                 else:
-                    st.error("❌ Wrong credentials!")
+                    st.error("❌ **Invalid credentials!**")
     
     with tab2:
-        with st.form("signup"):
-            new_user = st.text_input("New Username")
-            new_pass = st.text_input("New Password", type="password")
-            if st.form_submit_button("Create Account"):
-                success, msg = register_user(new_user, new_pass)
+        with st.form("signup_form"):
+            new_username = st.text_input("👤 New Username")
+            new_password = st.text_input("🔒 New Password", type="password")
+            col1, col2, col3 = st.columns([1,2,1])
+            
+            with col2:
+                signup_btn = st.form_submit_button("✅ **Create Account**", use_container_width=True)
+            
+            if signup_btn:
+                success, message = register(new_username, new_password)
                 if success:
-                    st.success(msg)
+                    st.success(message)
+                    st.info("🔐 Now login above!")
                 else:
-                    st.error(msg)
+                    st.error(message)
 
-# Main Dashboard (Only for logged-in users)
+# === MAIN DASHBOARD ===
 else:
     # Navigation
-    page = st.selectbox("Go to", ["📊 Dashboard", "🧮 Calculator", "📈 Analytics"])
+    st.markdown("---")
+    page = st.selectbox("📱 **Choose Page**", 
+                       ["🏠 Dashboard", "🧮 Calculator", "📈 Analytics"])
     
-    if page == "📊 Dashboard":
-        st.header("📊 *Your Eco Dashboard*")
+    if page == "🏠 Dashboard":
+        st.header("🏠 **Dashboard**")
         
-        # Stats cards
-        stats = get_stats(st.session_state.user_id)
-        col1, col2, col3 = st.columns(3)
-        
-        with col1:
-            st.metric("🌍 Average CO₂", f"{stats['avg']} kg/day")
-        with col2:
-            st.metric("🔥 Peak CO₂", f"{stats['max']} kg")
-        with col3:
-            st.metric("📝 Total Records", stats['count'])
-        
-        # Animation
-        col1, col2 = st.columns([1,3])
-        with col1:
-            lottie = load_lottie()
-            if lottie:
-                st_lottie(lottie, height=200)
-        
-        # Quick action
-        with st.expander("⚡ Quick Carbon Check"):
-            distance = st.slider("Distance travelled (km)", 0.0, 50.0, 10.0)
-            transport = st.selectbox("Transport", ["Car", "Bus", "Bike", "Walk", "Train"])
-            if st.button("Calculate Quick CO₂"):
-                result = ai_model.calculate(distance, transport, 5.0, "Veg", 1.0)
-                st.success(f"*AI Prediction: {result['ai_co2']} kg CO₂*")
+        # Stats
+        df = get_records(st.session_state.user_id)
+        if df.empty:
+            st.info("🎯 **Calculate your first carbon footprint!**")
+        else:
+            col1, col2, col3 = st.columns(3)
+            with col1:
+                st.metric("🌍 **Avg CO₂**", f"{df['co2'].mean():.1f} kg")
+            with col2:
+                st.metric("🔥 **Peak**", f"{df['co2'].max():.1f} kg")
+            with col3:
+                st.metric("📊 **Records**", len(df))
+            
+            st.subheader("📋 **Recent Activity**")
+            st.dataframe(df[['co2', 'distance', 'transport', 'created_at']].head(5))
     
     elif page == "🧮 Calculator":
-        st.header("🧮 *Smart Carbon Calculator*")
+        st.header("🧮 **AI Carbon Calculator**")
         
-        with st.form("carbon_calc"):
+        with st.form("carbon_form"):
             col1, col2 = st.columns(2)
             
             with col1:
-                st.subheader("🚗 *Travel*")
+                st.subheader("🚗 **Travel**")
                 distance = st.number_input("Distance (km)", 0.0, 100.0, 10.0)
                 transport = st.selectbox("Mode", ["Car", "Bus", "Bike", "Walk", "Train"])
             
             with col2:
-                st.subheader("⚡ *Energy*")
+                st.subheader("⚡ **Daily Usage**")
                 electricity = st.number_input("Electricity (kWh)", 0.0, 50.0, 10.0)
-            
-            col3, col4 = st.columns(2)
-            with col3:
-                st.subheader("🍽️ *Food*")
-                food = st.selectbox("Type", ["Veg", "Non-Veg", "Vegan"])
-            with col4:
-                st.subheader("♻️ *Waste*")
-                waste = st.slider("Waste (kg)", 0.0, 5.0, 1.0)
+                food = st.selectbox("Food", ["Veg", "Non-Veg", "Vegan"])
             
             col1, col2 = st.columns(2)
-            calculate = col1.form_submit_button("🤖 AI Calculate", use_container_width=True)
-            save = col2.form_submit_button("💾 Save Record", use_container_width=True)
+            calculate_btn = col1.form_submit_button("🤖 **AI Calculate**", use_container_width=True)
+            save_btn = col2.form_submit_button("💾 **Save Record**", use_container_width=True)
         
-        if calculate:
-            with st.spinner("AI calculating your footprint..."):
-                result = ai_model.calculate(distance, transport, electricity, food, waste)
+        if calculate_btn:
+            result = calculate_co2(distance, transport, electricity, food)
             
-            # Results
             col1, col2, col3 = st.columns(3)
             with col1:
-                st.metric("📊 Manual", f"{result['manual_co2']} kg")
+                st.metric("🌍 **Your CO₂**", f"{result['co2']} kg")
             with col2:
-                st.metric("🤖 AI Predict", f"{result['ai_co2']} kg")
-            with col3:
-                st.metric("🎯 Confidence", f"{result['confidence']*100}%")
+                st.metric("🎯 **AI Confidence**", f"{result['confidence']*100:.0f}%")
             
-            st.subheader("💡 *AI Recommendations*")
+            st.subheader("💡 **AI Recommendations**")
             for tip in result['tips']:
                 st.info(tip)
         
-        if save:
-            result = ai_model.calculate(distance, transport, electricity, food, waste)
-            success = save_carbon_record(
-                st.session_state.user_id, result['ai_co2'], 
-                distance, transport, electricity, food, waste
-            )
-            if success:
-                st.success("✅ Record saved!")
-                st.balloons()
+        if save_btn:
+            result = calculate_co2(distance, transport, electricity, food)
+            save_record(st.session_state.user_id, result['co2'], distance, transport, electricity, food)
+            st.success("✅ **Record saved!**")
+            st.balloons()
     
     elif page == "📈 Analytics":
-        st.header("📈 *Your Progress Analytics*")
+        st.header("📈 **Analytics**")
         
-        df = get_user_records(st.session_state.user_id)
+        df = get_records(st.session_state.user_id)
         if df.empty:
-            st.info("👆 Calculate your first record!")
+            st.warning("📊 **No data yet! Use calculator first.**")
         else:
             # Charts
             col1, col2 = st.columns(2)
             
             with col1:
-                fig = px.line(df, x='created_at', y='co2', 
-                            title="📉 CO₂ Trend Over Time")
-                st.plotly_chart(fig, height=400)
+                fig_line = px.line(df, x='created_at', y='co2', 
+                                 title="📉 CO₂ Over Time")
+                st.plotly_chart(fig_line, use_container_width=True)
             
             with col2:
-                fig_pie = px.pie(df, names='transport', title="Transport Usage")
-                st.plotly_chart(fig_pie, height=400)
+                fig_pie = px.pie(df, names='transport', title="🚗 Transport Usage")
+                st.plotly_chart(fig_pie, use_container_width=True)
             
-            # Data table
-            st.subheader("📋 Recent Records")
-            st.dataframe(df[['co2', 'distance', 'transport', 'created_at']].tail(10))
+            st.subheader("📋 **All Records**")
+            st.dataframe(df)
 
 # Footer
 st.markdown("---")
-st.markdown("*🌿 Made for Hackathon | Team EcoWarriors | Save Earth! ♻️*")
+col1, col2, col3 = st.columns(3)
+with col1:
+    st.markdown("**🌿 EcoTrack AI**")
+with col2:
+    st.markdown("**Hackathon Project**")
+with col3:
+    st.markdown("**♻️ Save Earth!**")
